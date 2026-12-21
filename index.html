@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Makita Akku – Prüfplatz</title>
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/db.js"></script>
+</head>
+<body>
+<main>
+  <nav class="nav no-print"></nav>
+  <h1><span class="no-print">Makita Akku Monitor</span><span class="print-only">Akku-Auswertung</span></h1>
+  <p class="sub no-print">Für den Arduino Nano mit der angepassten Unlocker-Firmware. Funktioniert in Chrome oder Edge.</p>
+  <p class="sub print-only" id="printMeta"></p>
+
+  <div id="noSerial" class="banner bad">Dieser Browser kann nicht auf USB-Geräte zugreifen. Bitte die Datei in Chrome oder Edge öffnen.</div>
+  <div id="msg" class="banner"></div>
+
+  <div class="card no-print">
+    <div class="row">
+      <button id="btnConnect" class="primary">Verbinden</button>
+      <button id="btnRead" disabled>Nur auslesen</button>
+      <button id="btnUnlock" class="danger" disabled>Auslesen + entsperren</button>
+      <button id="btnDisconnect" disabled>Trennen</button>
+      <button id="btnReset" class="danger" disabled>Alles zurücksetzen</button>
+      <button id="btnPdf" disabled>Auswertung als PDF</button>
+      <span id="conn" class="pill idle">Nicht verbunden</span>
+    </div>
+    <p class="note" style="margin:10px 0 0">„Nur auslesen“ verändert nichts am Akku. „Auslesen + entsperren“ schreibt in den Speicher des Akkus, wenn er gesperrt ist. „Alles zurücksetzen“ löscht Sperre, Fehlercode und Prüfsummen-Fehler. Bei beiden müssen die Kontakte fest sitzen.</p>
+  </div>
+
+  <div id="results" class="hidden">
+    <div class="card">
+      <div class="hero">
+        <div>
+          <div class="model" id="model">–</div>
+          <div class="note" id="ident">–</div>
+        </div>
+        <span id="lock" class="pill idle lockbig">–</span>
+        <span id="mode" class="pill idle"></span>
+      </div>
+    </div>
+
+    <div class="card" id="assessCard">
+      <h2>Auswertung</h2>
+      <p class="verdict" id="verdict">–</p>
+      <ul class="checks" id="checks"></ul>
+      <h2 style="margin-top:14px">Empfehlung</h2>
+      <ul class="reco" id="reco"></ul>
+    </div>
+
+    <div class="card">
+      <div class="grid">
+        <div class="stat"><div class="k">Gesamtspannung</div><div class="v" id="pack">–</div></div>
+        <div class="stat"><div class="k">Zell-Abweichung</div><div class="v" id="imb">–</div></div>
+        <div class="stat"><div class="k">Health</div><div class="v" id="health">–</div></div>
+        <div class="stat"><div class="k">Ladezyklen</div><div class="v" id="cycles">–</div></div>
+        <div class="stat"><div class="k">Temperatur Zellen</div><div class="v" id="tcell">–</div></div>
+        <div class="stat"><div class="k">Temperatur MOSFET</div><div class="v" id="tfet">–</div></div>
+      </div>
+    </div>
+
+    <div class="two">
+      <div class="card">
+        <h2>Zellspannungen</h2>
+        <div class="cells" id="cells"></div>
+        <p class="note" style="margin:12px 0 0">Balken von 2,5 V (leer) bis 4,2 V (voll). Rot = unter 3,0 V.</p>
+      </div>
+      <div class="card">
+        <h2>Sperr-Prüfung</h2>
+        <table id="lockTable"></table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Weitere Werte</h2>
+      <table id="moreTable"></table>
+    </div>
+
+    <div class="card no-print" id="saveCard">
+      <h2>Akku-Seite &amp; Speicherung</h2>
+      <div class="qrbox">
+        <div id="qrHere"></div>
+        <div>
+          <p id="saveState" class="note" style="margin:0 0 8px">–</p>
+          <div class="row">
+            <a id="akkuLink" href="#"><button>Akku-Seite mit Verlauf öffnen</button></a>
+            <button id="btnSaveAgain" class="hidden">Erneut speichern</button>
+          </div>
+          <p class="note" style="margin:8px 0 0">Der QR-Code führt zur Akku-Seite. Dort gibt es auch das Etikett zum Ausdrucken.</p>
+        </div>
+      </div>
+    </div>
+
+    <div id="unlockCard" class="card hidden">
+      <h2>Entsperr-Vorgang</h2>
+      <pre id="unlockLog"></pre>
+    </div>
+  </div>
+
+  <p class="note print-only" style="margin-top:8px">Ausgelesen mit Arduino Nano + angepasster Makita-LXT-Unlocker-Firmware. Spannungen in Ruhe sagen nichts über Kapazität und Belastbarkeit aus. Erst ein Lade- und Lasttest zeigt den echten Zustand.</p>
+
+  <div class="card" id="logCard">
+    <details>
+      <summary>Roh-Log</summary>
+      <pre id="log" style="margin-top:12px"></pre>
+    </details>
+  </div>
+</main>
+
+<script>
+let port = null, reader = null, writer = null, buffer = "", scanLines = [], scanning = false;
+let resetJustDone = false, resetMode = false, scanId = 0;
+
+if (!("serial" in navigator)) { $("noSerial").classList.add("show"); $("btnConnect").disabled = true; }
+
+function showMsg(text, kind) {
+  const m = $("msg");
+  m.textContent = text; m.className = "banner show " + kind;
+  if (!text) m.className = "banner";
+}
+
+function setConnected(on) {
+  $("btnConnect").disabled = on;
+  $("btnDisconnect").disabled = !on;
+  $("btnRead").disabled = !on;
+  $("btnUnlock").disabled = !on;
+  $("btnReset").disabled = !on;
+  $("conn").textContent = on ? "Verbunden" : "Nicht verbunden";
+  $("conn").className = "pill " + (on ? "ok" : "idle");
+}
+
+function setBusy(busy) {
+  $("btnRead").disabled = busy || !port;
+  $("btnUnlock").disabled = busy || !port;
+  $("btnReset").disabled = busy || !port;
+  if (busy) { $("conn").textContent = "Lese Akku …"; $("conn").className = "pill warn"; }
+  else { $("conn").textContent = port ? "Verbunden" : "Nicht verbunden"; $("conn").className = "pill " + (port ? "ok" : "idle"); }
+}
+
+function appendLog(line) {
+  const log = $("log");
+  log.textContent += line + "\n";
+  log.scrollTop = log.scrollHeight;
+}
+
+async function connect() {
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch (e) {
+    port = null;
+    if (e.name !== "NotFoundError") showMsg("Verbindung fehlgeschlagen: " + e.message + " – ist der Port noch von einem anderen Programm belegt?", "bad");
+    return;
+  }
+  showMsg("", "");
+  setConnected(true);
+  writer = port.writable.getWriter();
+  readLoop();
+}
+
+async function readLoop() {
+  const decoder = new TextDecoder();
+  while (port && port.readable) {
+    reader = port.readable.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, idx).replace(/\r$/, "");
+          buffer = buffer.slice(idx + 1);
+          handleLine(line);
+        }
+      }
+    } catch (e) {
+      showMsg("Verbindung unterbrochen: " + e.message, "bad");
+      break;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+}
+
+async function disconnect() {
+  try { if (reader) await reader.cancel(); } catch (e) {}
+  try { if (writer) { writer.releaseLock(); } } catch (e) {}
+  try { if (port) await port.close(); } catch (e) {}
+  port = null; reader = null; writer = null;
+  setConnected(false);
+}
+
+let pendingAction = "lesen";
+async function send(ch) {
+  if (!writer) return;
+  pendingAction = ch === "s" ? "entsperren" : (ch === "r" && resetJustDone) ? "zuruecksetzen" : "lesen";
+  scanLines = []; scanning = true; setBusy(true);
+  if (ch !== "r" || !resetJustDone) showMsg("", "");
+  const myId = ++scanId;
+  await writer.write(new TextEncoder().encode(ch));
+  setTimeout(() => { if (scanning && myId === scanId) { scanning = false; setBusy(false);
+    showMsg("Keine vollständige Antwort. Steckt der Akku richtig, und sind die Kontakte fest?", "warn"); } }, 60000);
+}
+
+function handleLine(line) {
+  appendLog(line);
+  if (/Reset-all requested/.test(line)) { scanLines = []; scanning = true; resetMode = true; setBusy(true); }
+  else if (/Read-only scan requested|Manual rescan requested/.test(line) && !resetMode) { scanLines = []; scanning = true; setBusy(true); }
+  if (scanning) scanLines.push(line);
+  if (/^ERROR/.test(line.trim())) showMsg(line.trim(), "bad");
+  if (/Battery detected/.test(line)) showMsg("Akku erkannt. Jetzt „Nur auslesen“ klicken.", "ok");
+  if (/Battery removed/.test(line)) showMsg("Akku getrennt.", "warn");
+  if (line.trim() === "Complete." || /Remove battery and try again/.test(line)) {
+    scanning = false; setBusy(false);
+    if (resetMode) {
+      resetMode = false;
+      const ok = scanLines.some(l => /RESET-ALL: OK/.test(l));
+      const unsupported = scanLines.some(l => /RESET-ALL: battery type not supported/.test(l));
+      if (ok) {
+        showMsg("Alles zurückgesetzt. Ich lese den Akku zur Kontrolle neu aus …", "ok");
+        setTimeout(() => send("r").then(() => {}), 800);
+        resetJustDone = true;
+      } else if (unsupported) {
+        showMsg("Dieser Akku-Typ wird für „Alles zurücksetzen“ nicht unterstützt. Nichts verändert.", "warn");
+      } else if (scanLines.some(l => /RESET-ALL: FAILED/.test(l))) {
+        showMsg("Zurücksetzen hat nicht geklappt. Kontakte prüfen und erneut versuchen. Details im Roh-Log.", "bad");
+      } else if (!scanLines.some(l => /RESET-ALL/.test(l))) {
+        showMsg("Diese Firmware kennt „Alles zurücksetzen“ noch nicht. Bitte Firmware aktualisieren.", "warn");
+      }
+      return;
+    }
+    render(scanLines);
+    if (resetJustDone) { resetJustDone = false; showMsg("Alles zurückgesetzt. Neu ausgelesene Werte unten.", "ok"); }
+  }
+}
+
+function parse(lines) {
+  const kv = {}; const unlock = []; let inUnlock = false; let frame = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const m = l.match(/^([A-Za-z][^:]*?)\s*:\s*(.*)$/);
+    if (/^Battery LOCKED\.|^--- Attempt/.test(l.trim())) inUnlock = true;
+    if (inUnlock) unlock.push(l);
+    if (m && !inUnlock) {
+      const key = m[1].trim();
+      if (key === "Frame") { frame.push(m[2].trim()); continue; }
+      if (key === "Lock causes") { kv[key] = []; continue; }
+      kv[key] = m[2].trim();
+    } else if (!m && /^\s{2,}[0-9A-F]{2}(\s[0-9A-F]{2})+\s*$/.test(l) && frame.length && !inUnlock) {
+      frame.push(l.trim());
+    } else if (!m && Array.isArray(kv["Lock causes"]) && /^\s+\S/.test(l) && !inUnlock) {
+      kv["Lock causes"].push(l.trim());
+    }
+  }
+  kv.Frame = frame.join(" ");
+  return { kv, unlock };
+}
+
+
+function row(k, v, cls) {
+  const tr = document.createElement("tr");
+  const a = document.createElement("td"); a.textContent = k;
+  const b = document.createElement("td");
+  if (cls) { const s = document.createElement("span"); s.className = "pill " + cls; s.textContent = v; b.appendChild(s); }
+  else b.textContent = v;
+  tr.append(a, b); return tr;
+}
+
+function okBad(v) { return /^OK/.test(v || "") ? "ok" : /BAD/.test(v || "") ? "bad" : null; }
+
+function render(lines) {
+  const { kv, unlock } = parse(lines);
+  if (!kv["Model"] && !kv["Battery found"]) {
+    showMsg("Der Akku hat nicht geantwortet. Kontakte prüfen und erneut versuchen.", "warn");
+    return;
+  }
+  $("results").classList.remove("hidden");
+  $("model").textContent = kv["Model"] || kv["Battery found"] || "–";
+  $("ident").textContent = [kv["Capacity"], kv["Mfg date"] && ("gebaut " + kv["Mfg date"]), kv["Detected type"] && ("BMS-Typ " + kv["Detected type"]), kv["ROM ID"] && ("ROM " + kv["ROM ID"])].filter(Boolean).join(" · ");
+
+  const finalUnlocked = lines.some(l => /successfully unlocked|Battery UNLOCKED|READ-ONLY: Battery UNLOCKED/.test(l));
+  const finalLocked = lines.some(l => /Battery still locked|READ-ONLY: Battery LOCKED/.test(l));
+  const lockEl = $("lock");
+  if (finalUnlocked && !finalLocked) { lockEl.textContent = "ENTSPERRT"; lockEl.className = "pill ok lockbig"; }
+  else if (finalLocked || kv["Lock status"] === "LOCKED") { lockEl.textContent = "GESPERRT"; lockEl.className = "pill bad lockbig"; }
+  else { lockEl.textContent = kv["Lock status"] || "–"; lockEl.className = "pill idle lockbig"; }
+
+  const ro = lines.some(l => /READ-ONLY/.test(l));
+  $("mode").textContent = ro ? "Nur gelesen" : (unlock.length ? "Entsperr-Versuch durchgeführt" : "Ausgelesen");
+  $("mode").className = "pill " + (ro ? "idle" : unlock.length ? "warn" : "idle");
+
+  $("pack").textContent = de(num(kv["Pack voltage"]), 2) + " V";
+  const imb = num(kv["Cell imbalance"]);
+  $("imb").textContent = isNaN(imb) ? "–" : de(imb * 1000, 0) + " mV";
+  $("health").textContent = kv["Health"] ? kv["Health"].replace(/\s*\(.*\)/, "") : "–";
+  $("cycles").textContent = kv["Cycle count"] || "–";
+  $("tcell").textContent = de(num(kv["Temp (Cells)"]), 1) + " °C";
+  $("tfet").textContent = de(num(kv["Temp (Mosfet)"]), 1) + " °C";
+
+  const cells = $("cells"); cells.innerHTML = "";
+  for (let i = 1; i <= 10; i++) {
+    const v = num(kv["Cell  " + i] || kv["Cell " + i]);
+    if (isNaN(v)) continue;
+    const pct = Math.max(0, Math.min(100, (v - 2.5) / (4.2 - 2.5) * 100));
+    const el = document.createElement("div"); el.className = "cell";
+    el.innerHTML = `<span>Zelle ${i}</span><div class="track"><div class="fill${v < 3.0 ? " low" : ""}" style="width:${pct}%"></div></div><span style="text-align:right">${de(v, 3)} V</span>`;
+    cells.appendChild(el);
+  }
+  if (!cells.children.length) cells.textContent = "Keine Zellspannungen gelesen.";
+
+  const lt = $("lockTable"); lt.innerHTML = "";
+  [["Lade-Sperre (Nybble 34)", kv["Nybble 34 lock"]], ["Prüfsumme 0–15 (CS0)", kv["Checksum 0-15"]],
+   ["Prüfsumme 32–40 (CS2)", kv["Checksum 32-40"]], ["Prüfsumme 16–31 (CS1)", kv["Checksum 16-31"]],
+   ["Fehlercode (Nybble 40)", kv["Nybble 40 code"]], ["Zellfehler", kv["Cell failure"]]]
+    .forEach(([k, v]) => { if (v === undefined) return;
+      if (k.startsWith("Zellfehler")) lt.appendChild(row(k, v === "No" ? "Nein" : "Ja", v === "No" ? "ok" : "bad"));
+      else if (/CS1|Nybble 40/.test(k) && /BAD/.test(v))
+        lt.appendChild(row(k, (k.includes("Nybble 40") ? "Code " + (v.match(/\((\d+)\)/) || [, "?"])[1] : "abweichend") + " – blockiert Laden nicht", "warn"));
+      else lt.appendChild(row(k, v.replace(/^BAD/, "FALSCH"), okBad(v))); });
+  if (Array.isArray(kv["Lock causes"]) && kv["Lock causes"].length)
+    lt.appendChild(row("Sperr-Grund", kv["Lock causes"].join(", "), "bad"));
+  if (unlock.length) {
+    const w = document.createElement("tr");
+    w.innerHTML = '<td colspan="2"><span class="pill warn">Werte von vor dem Entsperren</span> <span class="note">Für den aktuellen Stand noch einmal „Nur auslesen“ klicken.</span></td>';
+    lt.prepend(w);
+  }
+  const n = document.createElement("tr");
+  n.innerHTML = '<td colspan="2" class="note">Das Ladegerät prüft nur Lade-Sperre, CS0 und CS2. CS1 und der Fehlercode blockieren das Laden laut den Tests des Unlocker-Projekts nicht.</td>';
+  lt.appendChild(n);
+
+  const mt = $("moreTable"); mt.innerHTML = "";
+  [["Ladezustand", kv["State of charge"]], ["Tiefentladungen (Anzahl)", kv["OD #"]], ["Tiefentladungen (%)", kv["OD %"]],
+   ["Überlastungen (Anzahl)", kv["Overload #"]], ["Überlastungen (%)", kv["Overload %"]], ["Akku-Typ", kv["Battery type"]],
+   ["Herkunft", kv["Byte 1  origin"] || kv["Byte 1 origin"]], ["Status-Byte 19 (Varianten-ID)", kv["Byte 19 status"]],
+   ["Speicherblock (Frame)", kv.Frame]]
+    .forEach(([k, v]) => { if (v) mt.appendChild(row(k, v)); });
+
+  if (unlock.length) { $("unlockCard").classList.remove("hidden"); $("unlockLog").textContent = unlock.join("\n"); }
+  else $("unlockCard").classList.add("hidden");
+
+  const rec = buildRecord(kv, { locked: finalLocked || (!finalUnlocked && kv["Lock status"] === "LOCKED"), action: pendingAction });
+  showAssessment(evaluate(rec));
+  lastResult = { kv, rec, time: new Date() };
+  afterRead(rec);
+  $("btnPdf").disabled = false;
+
+  lines.filter(l => /^WARNING/.test(l.trim())).forEach(l => showMsg(l.trim(), "warn"));
+  if (lines.some(l => /Battery still locked/.test(l))) showMsg("Entsperren hat nicht geklappt. Siehe „Entsperr-Vorgang“.", "bad");
+  else if (lines.some(l => /successfully unlocked/.test(l))) showMsg("Akku erfolgreich entsperrt.", "ok");
+}
+
+let lastResult = null;
+
+function buildRecord(kv, st) {
+  const cells = []; for (let i = 1; i <= 10; i++) { const v = num(kv["Cell  " + i] || kv["Cell " + i]); if (!isNaN(v)) cells.push(v); }
+  const n40m = (kv["Nybble 40 code"] || "").match(/\((\d+)\)/);
+  const ok = (v) => v === undefined ? null : /^OK/.test(v);
+  const rec = {
+    id: normId(kv["ROM ID"]), ts: new Date().toISOString(), action: st.action,
+    model: kv["Model"] || kv["Battery found"] || "", capacity: kv["Capacity"] || "", mfg: kv["Mfg date"] || "",
+    bms_type: kv["Detected type"] || "", origin: kv["Byte 1  origin"] || kv["Byte 1 origin"] || "",
+    cycles: num(kv["Cycle count"]), health: num(kv["Health"]), soc: kv["State of charge"] || "",
+    pack: num(kv["Pack voltage"]), cells, imb_mv: cells.length ? Math.round((Math.max(...cells) - Math.min(...cells)) * 1000) : null,
+    t_cell: num(kv["Temp (Cells)"]), t_fet: num(kv["Temp (Mosfet)"]),
+    od_n: num(kv["OD #"]), od_pct: num(kv["OD %"]), ol_n: num(kv["Overload #"]), ol_pct: num(kv["Overload %"]),
+    locked: !!st.locked, n34: num(kv["Nybble 34 lock"]) || 0, n40: n40m ? +n40m[1] : (/^OK/.test(kv["Nybble 40 code"] || "") ? 0 : null),
+    cs0: ok(kv["Checksum 0-15"]), cs1: ok(kv["Checksum 16-31"]), cs2: ok(kv["Checksum 32-40"]),
+    cell_failure: kv["Cell failure"] ? kv["Cell failure"] !== "No" : false, frame: kv.Frame || ""
+  };
+  Object.keys(rec).forEach(k => { if (typeof rec[k] === "number" && isNaN(rec[k])) rec[k] = null; });
+  const ev = evaluate(rec); rec.level = ev.level;
+  return rec;
+}
+
+function showAssessment(ev) {
+  $("verdict").textContent = ev.verdict;
+  $("verdict").style.color = `var(--${ev.level})`;
+  const ul = $("checks"); ul.innerHTML = "";
+  const lbl = { ok: "OK", warn: "Hinweis", bad: "Problem" };
+  ev.checks.forEach(([lv, t]) => { const li = document.createElement("li"); li.append(pill(lbl[lv], lv)); const s = document.createElement("span"); s.textContent = t; li.append(s); ul.appendChild(li); });
+  const rl = $("reco"); rl.innerHTML = "";
+  ev.reco.forEach(t => { const li = document.createElement("li"); li.textContent = t; rl.appendChild(li); });
+}
+
+async function afterRead(rec) {
+  $("akkuLink").href = "akku.html?id=" + rec.id;
+  qrSvg(akkuUrl(rec.id)).then(svg => $("qrHere").innerHTML = svg).catch(() => $("qrHere").textContent = "QR-Code braucht Internet.");
+  $("btnSaveAgain").classList.add("hidden");
+  if (!rec.id) { $("saveState").textContent = "Keine ROM-ID gelesen – nicht gespeichert."; return; }
+  if (!getToken()) { $("saveState").innerHTML = "Nicht gespeichert: Speichern ist aus. Oben rechts auf „Speichern: aus“ klicken und Zugang einrichten."; $("btnSaveAgain").classList.remove("hidden"); return; }
+  $("saveState").textContent = "Speichere auf GitHub …";
+  try {
+    const n = await saveRecord(rec);
+    $("saveState").textContent = `Gespeichert ✓ (${ACTION_TXT[rec.action]}, Messung Nr. ${n} in der Datenbank). Online sichtbar nach ca. 1 Minute.`;
+  } catch (e) {
+    $("saveState").textContent = "Nicht gespeichert: " + e.message;
+    $("btnSaveAgain").classList.remove("hidden");
+  }
+}
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    if (window.html2pdf) return res();
+    const s = document.createElement("script");
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error("Laden fehlgeschlagen"));
+    document.head.appendChild(s);
+  });
+}
+
+function printFallback(name) {
+  const old = document.title;
+  document.title = name;
+  window.addEventListener("afterprint", () => { document.title = old; }, { once: true });
+  window.print();
+}
+
+async function exportPdf() {
+  if (!lastResult) return;
+  const kv = lastResult.kv, t = lastResult.time;
+  const stamp = t.toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
+  $("printMeta").textContent = `${kv["Model"] || "Makita-Akku"} · ROM ${kv["ROM ID"] || "–"} · ausgelesen am ${stamp}`;
+  const d = t.toISOString().slice(0, 10);
+  const name = `Akku-Auswertung ${kv["Model"] || "Makita"} ${d}`;
+  const btn = $("btnPdf"); const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "PDF wird erstellt …";
+  try {
+    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js");
+    document.documentElement.classList.add("pdf-mode");
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await window.html2pdf().set({
+      margin: [10, 10, 10, 10],
+      filename: name + ".pdf",
+      image: { type: "jpeg", quality: 0.95 },
+      html2canvas: { scale: 2, backgroundColor: "#ffffff", useCORS: true },
+      jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+      pagebreak: { mode: ["css", "avoid-all"] }
+    }).from(document.querySelector("main")).save();
+    showMsg(`PDF gespeichert: „${name}.pdf“ (im Download-Ordner).`, "ok");
+  } catch (e) {
+    showMsg("Direkter PDF-Download nicht möglich (" + e.message + "). Im Druckdialog bitte „Als PDF sichern“ wählen.", "warn");
+    document.documentElement.classList.remove("pdf-mode");
+    printFallback(name);
+  } finally {
+    document.documentElement.classList.remove("pdf-mode");
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+
+$("btnPdf").onclick = exportPdf;
+$("btnSaveAgain").onclick = () => { if (lastResult) afterRead(lastResult.rec); };
+initNav("pruef");
+$("btnReset").onclick = () => {
+  if (confirm("Alles zurücksetzen?\n\nLade-Sperre und Fehlercode werden auf 0 gesetzt, alle Prüfsummen neu berechnet und in den Speicher des Akkus geschrieben. Danach wird der Akku automatisch neu ausgelesen.\n\nKontakte fest? Fortfahren?")) send("c");
+};
+$("btnConnect").onclick = connect;
+$("btnDisconnect").onclick = disconnect;
+$("btnRead").onclick = () => send("r");
+$("btnUnlock").onclick = () => {
+  if (confirm("Der Akku wird ausgelesen und, falls gesperrt, durch Schreiben in seinen Speicher entsperrt.\n\nKontakte fest? Fortfahren?")) send("s");
+};
+navigator.serial && navigator.serial.addEventListener("disconnect", () => { showMsg("Nano wurde abgesteckt.", "warn"); disconnect(); });
+
+// Test-Hook: window.__demo(text) rendert ein gespeichertes Log ohne Hardware
+window.__demo = (text) => { text.split("\n").forEach(handleLine); };
+</script>
+</body>
+</html>

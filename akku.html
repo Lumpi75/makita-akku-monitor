@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Makita Akku</title>
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/db.js"></script>
+</head>
+<body>
+<main>
+  <nav class="nav"></nav>
+  <div id="msg" class="banner"></div>
+
+  <div id="content" class="hidden">
+    <div class="card">
+      <div class="hero">
+        <div>
+          <div class="model" id="model">–</div>
+          <div class="note" id="ident">–</div>
+        </div>
+        <span class="spacer" style="flex:1"></span>
+        <span id="level" class="pill lockbig"></span>
+        <span id="lock" class="pill lockbig"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Letzte Prüfung – <span id="lastDate"></span></h2>
+      <p class="verdict" id="verdict"></p>
+      <ul class="checks" id="checks"></ul>
+      <h2 style="margin-top:14px">Empfehlung</h2>
+      <ul class="reco" id="reco"></ul>
+    </div>
+
+    <div class="card">
+      <div class="grid" id="stats"></div>
+    </div>
+
+    <div class="two">
+      <div class="card"><h2>Zellspannungen (letzte Prüfung)</h2><div class="cells" id="cells"></div></div>
+      <div class="card">
+        <h2>Fehler zurücksetzen</h2>
+        <p class="note" style="margin-top:0">Zurücksetzen geht nur am Prüfplatz: Rechner mit Chrome oder Edge und Arduino Nano am Akku. Am Handy ist das nicht möglich.</p>
+        <ol class="note">
+          <li>Akku an den Nano anschließen.</li>
+          <li>Prüfplatz öffnen, „Verbinden“, dann „Alles zurücksetzen“.</li>
+          <li>Das Ergebnis wird automatisch hier im Verlauf gespeichert.</li>
+        </ol>
+        <a href="index.html"><button class="primary">Zum Prüfplatz</button></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Verlauf</h2>
+      <div class="scroll"><table class="list" id="hist"></table></div>
+    </div>
+
+    <div class="card">
+      <h2>QR-Etikett</h2>
+      <div class="qrbox">
+        <div id="labelArea">
+          <div class="label"><div id="qr"></div><div><div class="t1" id="lblModel"></div><div class="t2" id="lblId"></div><div class="t3">Scannen: Prüfhistorie</div></div></div>
+        </div>
+        <div>
+          <p class="note" style="margin-top:0">Das Etikett ist etwa 50 × 30 mm groß. Auf Etikettenpapier oder normales Papier drucken, ausschneiden und mit Klebeband oder Laminierfolie auf den Akku kleben.</p>
+          <button id="btnPrint" class="primary">Etikett drucken</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+const id = normId(new URLSearchParams(location.search).get("id"));
+
+function showMsg(t, k) { $("msg").textContent = t; $("msg").className = "banner show " + k; }
+
+function stat(k, v) { const s = document.createElement("div"); s.className = "stat"; s.innerHTML = '<div class="k"></div><div class="v"></div>';
+  s.children[0].textContent = k; s.children[1].textContent = v; $("stats").appendChild(s); }
+
+async function init() {
+  initNav("");
+  if (!id) { showMsg("Keine Akku-Nummer in der Adresse. Bitte über die Übersicht oder den QR-Code öffnen.", "warn"); return; }
+  let recs;
+  try { recs = (await loadAll()).records.filter(r => r.id === id).sort((a, b) => b.ts.localeCompare(a.ts)); }
+  catch (e) { showMsg("Daten konnten nicht geladen werden: " + e.message, "bad"); return; }
+  if (!recs.length) { showMsg(`Für den Akku ${prettyId(id)} gibt es noch keine gespeicherte Prüfung. Neue Messungen sind ca. 1 Minute nach dem Speichern sichtbar.`, "warn"); return; }
+  const r = recs[0];
+  $("content").classList.remove("hidden");
+  document.title = `${r.model} · ${prettyId(id)}`;
+  $("model").textContent = r.model || "Makita-Akku";
+  $("ident").textContent = [r.capacity, r.mfg && "gebaut " + r.mfg, "ROM " + prettyId(id)].filter(Boolean).join(" · ");
+  const ev = evaluate(r);
+  $("level").textContent = LEVEL_TXT[ev.level]; $("level").className = "pill lockbig " + ev.level;
+  $("lock").textContent = r.locked ? "GESPERRT" : "ENTSPERRT"; $("lock").className = "pill lockbig " + (r.locked ? "bad" : "ok");
+  $("lastDate").textContent = fmtDate(r.ts);
+  $("verdict").textContent = ev.verdict; $("verdict").style.color = `var(--${ev.level})`;
+  const lbl = { ok: "OK", warn: "Hinweis", bad: "Problem" };
+  ev.checks.forEach(([lv, t]) => { const li = document.createElement("li"); li.append(pill(lbl[lv], lv)); const s = document.createElement("span"); s.textContent = t; li.append(s); $("checks").appendChild(li); });
+  ev.reco.forEach(t => { const li = document.createElement("li"); li.textContent = t; $("reco").appendChild(li); });
+
+  stat("Gesamtspannung", de(r.pack, 2) + " V"); stat("Zell-Abweichung", r.imb_mv == null ? "–" : r.imb_mv + " mV");
+  stat("Health", r.health == null ? "–" : de(r.health, 1) + " / 4"); stat("Ladezyklen", r.cycles ?? "–");
+  stat("Fehlercode", r.n40 ? String(r.n40) : "0"); stat("Prüfungen", recs.length);
+
+  (r.cells || []).forEach((v, i) => { const pct = Math.max(0, Math.min(100, (v - 2.5) / 1.7 * 100));
+    const el = document.createElement("div"); el.className = "cell";
+    el.innerHTML = `<span>Zelle ${i + 1}</span><div class="track"><div class="fill${v < 3 ? " low" : ""}" style="width:${pct}%"></div></div><span style="text-align:right">${de(v, 3)} V</span>`;
+    $("cells").appendChild(el); });
+
+  const h = $("hist");
+  h.innerHTML = `<tr><th>Datum</th><th>Aktion</th><th>Bewertung</th><th>Sperre</th><th>Code</th><th class="num">Zyklen</th><th class="num">Spannung</th><th class="num">Abw. mV</th><th class="num hide-sm">Temp</th></tr>`;
+  recs.forEach(x => { const tr = document.createElement("tr");
+    const cells = [fmtDate(x.ts), ACTION_TXT[x.action] || x.action, pill(LEVEL_TXT[x.level] || "–", x.level), pill(x.locked ? "Gesperrt" : "Frei", x.locked ? "bad" : "ok"),
+      pill(x.n40 ? String(x.n40) : "0", x.n40 ? "warn" : "ok"), x.cycles ?? "–", de(x.pack, 2) + " V", x.imb_mv ?? "–", de(x.t_cell, 1) + " °C"];
+    cells.forEach((c, i) => { const td = document.createElement("td"); if (i >= 5) td.className = "num" + (i === 8 ? " hide-sm" : ""); typeof c === "object" ? td.append(c) : td.textContent = c; tr.appendChild(td); });
+    h.appendChild(tr); });
+
+  $("lblModel").textContent = (r.model || "Makita") + (r.capacity ? " · " + r.capacity : "");
+  $("lblId").textContent = prettyId(id);
+  try { $("qr").innerHTML = await qrSvg(akkuUrl(id)); } catch (e) { $("qr").textContent = "QR braucht Internet"; }
+}
+$("btnPrint").onclick = () => { document.body.classList.add("label-print"); window.print(); };
+window.addEventListener("afterprint", () => document.body.classList.remove("label-print"));
+init();
+</script>
+</body>
+</html>

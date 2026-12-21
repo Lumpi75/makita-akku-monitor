@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Makita Akkus – Übersicht</title>
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/db.js"></script>
+</head>
+<body>
+<main style="max-width:1200px">
+  <nav class="nav"></nav>
+  <h1>Übersicht aller Akkus</h1>
+  <p class="sub" id="sub">Lade Daten …</p>
+  <div id="msg" class="banner"></div>
+
+  <div class="card">
+    <div class="grid" id="stats"></div>
+  </div>
+
+  <div class="two">
+    <div class="card"><h2>Zustand (letzte Prüfung je Akku)</h2><div class="bars" id="byLevel"></div></div>
+    <div class="card"><h2>Modelle</h2><div class="bars" id="byModel"></div></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:12px">
+      <h2 style="margin:0">Tabelle</h2>
+      <span class="spacer" style="flex:1"></span>
+      <input type="search" id="q" placeholder="Suchen (Modell, ROM-ID …)">
+      <select id="view">
+        <option value="akkus">Je Akku (letzte Prüfung)</option>
+        <option value="alle">Alle Prüfungen</option>
+      </select>
+      <button id="btnCsv">CSV / Excel</button>
+    </div>
+    <div class="scroll"><table class="list" id="tbl"></table></div>
+    <p class="note" style="margin:10px 0 0">Zeile anklicken öffnet die Akku-Seite mit Verlauf und QR-Etikett. Spaltenkopf anklicken sortiert.</p>
+  </div>
+</main>
+
+<script>
+let all = [], sortKey = "ts", sortDir = -1;
+
+const COLS = [
+  { k: "model", t: "Modell" },
+  { k: "id", t: "ROM-ID", f: r => prettyId(r.id), cls: "mono hide-sm" },
+  { k: "ts", t: "Letzte Prüfung", f: r => fmtDate(r.ts) },
+  { k: "action", t: "Aktion", f: r => ACTION_TXT[r.action] || r.action, cls: "hide-sm" },
+  { k: "level", t: "Bewertung", pill: r => [LEVEL_TXT[r.level] || "–", r.level] },
+  { k: "locked", t: "Sperre", pill: r => r.locked ? ["Gesperrt", "bad"] : ["Frei", "ok"] },
+  { k: "n40", t: "Fehlercode", pill: r => r.n40 ? ["Code " + r.n40, "warn"] : ["0", "ok"] },
+  { k: "cycles", t: "Zyklen", num: true },
+  { k: "health", t: "Health", num: true, f: r => r.health == null ? "–" : de(r.health, 1) },
+  { k: "pack", t: "Spannung V", num: true, f: r => de(r.pack, 2) },
+  { k: "imb_mv", t: "Abw. mV", num: true },
+  { k: "t_cell", t: "Temp °C", num: true, f: r => de(r.t_cell, 1), cls: "hide-sm" },
+  { k: "od_n", t: "Tiefentl.", num: true, cls: "hide-sm" },
+  { k: "ol_n", t: "Überlast", num: true, cls: "hide-sm" },
+  { k: "mfg", t: "Baujahr", f: r => (r.mfg || "").slice(-4) || "–", cls: "hide-sm" },
+  { k: "count", t: "Prüfungen", num: true }
+];
+
+function latestPerBattery(recs) {
+  const m = new Map();
+  recs.forEach(r => { const c = m.get(r.id); if (!c || r.ts > c.ts) m.set(r.id, { ...r, count: (c ? c.count : 0) + 1 }); else c.count++; });
+  return [...m.values()];
+}
+
+function rows() {
+  const q = $("q").value.trim().toLowerCase();
+  let list = $("view").value === "akkus" ? latestPerBattery(all) : all.map(r => ({ ...r, count: null }));
+  if (q) list = list.filter(r => [r.model, r.id, prettyId(r.id), r.mfg, LEVEL_TXT[r.level]].join(" ").toLowerCase().includes(q.replace(/\s/g, "")) || [r.model, prettyId(r.id)].join(" ").toLowerCase().includes(q));
+  list.sort((a, b) => { const x = a[sortKey], y = b[sortKey]; if (x == null) return 1; if (y == null) return -1; return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
+  return list;
+}
+
+function renderTable() {
+  const t = $("tbl"); t.innerHTML = "";
+  const thead = document.createElement("tr");
+  COLS.forEach(c => { if (c.k === "count" && $("view").value !== "akkus") return;
+    const th = document.createElement("th"); th.textContent = c.t + (sortKey === c.k ? (sortDir > 0 ? " ▲" : " ▼") : "");
+    th.className = (c.num ? "num " : "") + (c.cls || "").replace("mono", "");
+    th.onclick = () => { sortDir = sortKey === c.k ? -sortDir : 1; sortKey = c.k; renderTable(); };
+    thead.appendChild(th); });
+  t.appendChild(thead);
+  const list = rows();
+  list.forEach(r => {
+    const tr = document.createElement("tr"); tr.className = "click";
+    tr.onclick = () => location.href = "akku.html?id=" + r.id;
+    COLS.forEach(c => { if (c.k === "count" && $("view").value !== "akkus") return;
+      const td = document.createElement("td"); td.className = (c.num ? "num " : "") + (c.cls || "");
+      if (c.pill) { const [txt, cls] = c.pill(r); td.append(pill(txt, cls)); }
+      else td.textContent = c.f ? c.f(r) : (r[c.k] ?? "–");
+      tr.appendChild(td); });
+    t.appendChild(tr);
+  });
+  if (!list.length) { const tr = document.createElement("tr"); tr.innerHTML = `<td colspan="${COLS.length}" class="note">Keine Einträge.</td>`; t.appendChild(tr); }
+}
+
+function bar(container, label, n, max, cls) {
+  const d = document.createElement("div"); d.className = "b";
+  d.innerHTML = `<span></span><div class="track"><div class="fill" style="width:${max ? n / max * 100 : 0}%;${cls ? `background:var(--${cls})` : ""}"></div></div><span style="text-align:right">${n}</span>`;
+  d.firstChild.textContent = label; container.appendChild(d);
+}
+
+function renderStats() {
+  const latest = latestPerBattery(all);
+  const avg = (arr) => { const v = arr.filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN; };
+  const stats = [
+    ["Akkus", latest.length], ["Prüfungen gesamt", all.length],
+    ["Aktuell gesperrt", latest.filter(r => r.locked).length], ["Mit altem Fehlercode", latest.filter(r => r.n40).length],
+    ["Ø Ladezyklen", de(avg(latest.map(r => r.cycles)), 0)], ["Ø Zell-Abweichung", de(avg(latest.map(r => r.imb_mv)), 0) + " mV"],
+    ["Zurückgesetzt / entsperrt", all.filter(r => r.action !== "lesen").length],
+    ["Letzte Prüfung", all.length ? fmtDate(all.reduce((a, b) => a.ts > b.ts ? a : b).ts, false) : "–"]
+  ];
+  $("stats").innerHTML = "";
+  stats.forEach(([k, v]) => { const s = document.createElement("div"); s.className = "stat";
+    s.innerHTML = `<div class="k"></div><div class="v"></div>`; s.children[0].textContent = k; s.children[1].textContent = v; $("stats").appendChild(s); });
+
+  $("byLevel").innerHTML = "";
+  [["ok", "In Ordnung"], ["warn", "Bedingt"], ["bad", "Nicht OK"]].forEach(([lv, txt]) =>
+    bar($("byLevel"), txt, latest.filter(r => r.level === lv).length, latest.length, lv));
+  $("byModel").innerHTML = "";
+  const models = {}; latest.forEach(r => models[r.model || "?"] = (models[r.model || "?"] || 0) + 1);
+  Object.entries(models).sort((a, b) => b[1] - a[1]).forEach(([m, n]) => bar($("byModel"), m, n, latest.length));
+  if (!latest.length) { $("byModel").textContent = "–"; }
+}
+
+function exportCsv() {
+  const head = ["ROM-ID", "Datum", "Aktion", "Modell", "Kapazitaet", "Baudatum", "Bewertung", "Gesperrt", "Fehlercode", "Zyklen", "Health",
+    "Spannung", "Zelle1", "Zelle2", "Zelle3", "Zelle4", "Zelle5", "Abweichung_mV", "Temp_Zellen", "Temp_MOSFET", "Tiefentl_Anz", "Tiefentl_%", "Ueberlast_Anz", "Ueberlast_%", "Frame"];
+  const n = (v, d) => v == null ? "" : String(Number(v).toFixed(d)).replace(".", ",");
+  const lines = [head.join(";")];
+  rows().forEach(r => { const c = r.cells || [];
+    lines.push([prettyId(r.id), new Date(r.ts).toLocaleString("de-DE"), ACTION_TXT[r.action] || r.action, r.model, r.capacity, r.mfg, LEVEL_TXT[r.level],
+      r.locked ? "ja" : "nein", r.n40 ?? "", r.cycles ?? "", n(r.health, 1), n(r.pack, 3), n(c[0], 3), n(c[1], 3), n(c[2], 3), n(c[3], 3), n(c[4], 3),
+      r.imb_mv ?? "", n(r.t_cell, 1), n(r.t_fet, 1), r.od_n ?? "", n(r.od_pct, 1), r.ol_n ?? "", n(r.ol_pct, 1), r.frame]
+      .map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(";")); });
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  a.download = "Akku-Pruefungen-" + new Date().toISOString().slice(0, 10) + ".csv"; a.click();
+}
+
+async function init() {
+  initNav("list");
+  try {
+    all = (await loadAll()).records;
+    $("sub").textContent = `${latestPerBattery(all).length} Akkus, ${all.length} Prüfungen. Daten aus dem GitHub-Repo ${REPO.owner}/${REPO.repo}.`;
+  } catch (e) {
+    $("sub").textContent = ""; $("msg").textContent = "Daten konnten nicht geladen werden: " + e.message; $("msg").className = "banner show bad";
+  }
+  renderStats(); renderTable();
+}
+$("q").oninput = renderTable; $("view").onchange = renderTable; $("btnCsv").onclick = exportCsv;
+init();
+</script>
+</body>
+</html>
